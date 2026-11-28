@@ -2015,7 +2015,9 @@ object WatchRepository {
         return threads.mapValues { (_, thread) ->
             thread.copy(
                 messages = thread.messages.map { message ->
-                    if (!message.id.startsWith(LOCAL_PREFIX)) {
+                    if (message.status == "retrying") {
+                        message.copy(status = "unconfirmed")
+                    } else if (!message.id.startsWith(LOCAL_PREFIX)) {
                         message
                     } else {
                         val requestId = message.id.removePrefix(LOCAL_PREFIX)

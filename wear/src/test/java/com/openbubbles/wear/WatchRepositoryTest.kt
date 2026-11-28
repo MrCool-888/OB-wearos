@@ -206,6 +206,19 @@ class WatchRepositoryTest {
         assertFalse(state.value.threads.getValue("chat").messages.any { it.id == local.id })
     }
 
+    @Test fun retryStatusUpdatesTheOriginalMessageUntilItsFinalStatusArrives() {
+        val sent = local.copy(id = "backend")
+        WatchRepository.onActionResult(ActionResult(requestId = "request", action = Protocol.ACTION_SEND, ok = true,
+            threadId = "chat", message = sent))
+        val thread = state.value.threads.getValue("chat")
+        for (reportedStatus in listOf("retrying", "failed", "sent")) {
+            WatchRepository.onThread(thread.copy(directHistory = true,
+                messages = listOf(sent.copy(status = reportedStatus))), connected = false)
+            assertEquals(reportedStatus, status())
+            assertEquals("backend", state.value.threads.getValue("chat").messages.single().id)
+        }
+    }
+
     @Test fun acceptedSendPreservesBackendFailedStatus() {
         WatchRepository.onActionResult(ActionResult(requestId = "request", action = Protocol.ACTION_SEND, ok = true,
             threadId = "chat", message = local.copy(id = "backend", status = "failed")))

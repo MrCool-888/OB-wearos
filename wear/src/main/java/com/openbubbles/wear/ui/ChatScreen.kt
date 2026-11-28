@@ -463,6 +463,12 @@ private fun MessageBubble(
                     color = secondaryContent
                 )
                 when (message.status) {
+                    "retrying" -> Text(
+                        text = " · Retrying",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryContent
+                    )
+
                     "sending" -> Text(
                         text = " · Sending…",
                         style = MaterialTheme.typography.labelSmall,
