@@ -38,4 +38,17 @@ class ConversationListTest {
         val latest = dm.copy(id = "second", address = "mailto:alex@example.com", lastTimestamp = 2000)
         assertEquals(listOf(latest), WatchState(conversations = listOf(first, latest)).conversationsForDisplay)
     }
+
+    @Test fun sameRecipientOnDifferentTransportsKeepsSeparateRows() {
+        val imessage = dm.copy(id = "imessage", transport = "iMessage")
+        val rcs = dm.copy(id = "rcs", transport = "RCS", lastTimestamp = 2000)
+        val state = WatchState(conversations = listOf(imessage, rcs))
+        assertEquals(setOf("imessage", "rcs"), state.conversationsForDisplay.map { it.id }.toSet())
+    }
+
+    @Test fun sameRecipientSameTransportStillCollapsesToLatestRow() {
+        val first = dm.copy(transport = "RCS")
+        val latest = dm.copy(id = "second", transport = "RCS", lastTimestamp = 2000)
+        assertEquals(listOf(latest), WatchState(conversations = listOf(first, latest)).conversationsForDisplay)
+    }
 }

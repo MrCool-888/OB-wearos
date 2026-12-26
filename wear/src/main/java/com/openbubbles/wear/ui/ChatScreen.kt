@@ -208,6 +208,7 @@ fun ChatScreen(
                         val primaryMediaId = message.attachmentIds.firstOrNull()
                         MessageBubble(
                             message = message,
+                            transport = message.transport ?: thread?.transport ?: summary?.transport,
                             reverseReplySwipe = reverseReplySwipe,
                             media = primaryMediaId?.let { state.media[it] },
                             requestingMedia = primaryMediaId != null && primaryMediaId in state.requestingMedia,
@@ -348,6 +349,7 @@ private fun ChatStatus(
 @Composable
 private fun MessageBubble(
     message: WireMessage,
+    transport: String?,
     reverseReplySwipe: Boolean,
     media: WatchMedia?,
     requestingMedia: Boolean,
@@ -370,7 +372,7 @@ private fun MessageBubble(
         )
         return
     }
-    val container = if (fromMe) Color(0xFF0066CC) else scheme.surfaceContainerHigh
+    val container = if (fromMe) outgoingBubbleColor(transport) else scheme.surfaceContainerHigh
     val content = if (fromMe) Color.White else scheme.onSurface
     val secondaryContent = content.copy(alpha = if (fromMe) 0.9f else 0.7f)
     val shape = RoundedCornerShape(

@@ -130,7 +130,7 @@ data class WatchState(
     val canPostNotifications: Boolean get() = alertsEnabled && notificationPermission
     val contactsLoading: Boolean get() = contactsRequestId != null
     val conversationsForDisplay: List<ThreadSummary> get() = conversations
-        .groupBy { summary -> summary.recipientAddress()?.let { "recipient:$it" } ?: "chat:${summary.id}" }
+        .groupBy { summary -> summary.recipientAddress()?.let { "recipient:$it:${summary.transport ?: "unknown"}" } ?: "chat:${summary.id}" }
         .values.map { copies ->
             copies.maxWith(compareBy<ThreadSummary> { it.unread }.thenBy { it.lastTimestamp }.thenBy { it.id })
         }.sortedByDescending { it.lastTimestamp }
@@ -329,13 +329,14 @@ object WatchRepository {
     private fun applySync(payload: SyncPayload, connected: Boolean) {
         val previous = _state.value
         val wasReady = previous.connected && previous.relayEnabled && previous.directBridge
-        payload.conversations.forEach { migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup)) }
+        payload.conversations.forEach { migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup, it.transport)) }
         val summaries = payload.conversations.map { incoming ->
             val old = _state.value.conversations.firstOrNull { it.id == incoming.id }
             val latest = _state.value.threads[incoming.id]?.latestMessage()
             incoming.copy(
                 title = Protocol.preferredConversationTitle(incoming.title, old?.title, incoming.id, incoming.address),
                 avatarId = incoming.avatarId ?: old?.avatarId,
+                transport = incoming.transport ?: old?.transport,
                 lastPreview = if (latest?.unsent == true && incoming.lastTimestamp == latest.timestamp)
                     latest.displayText else incoming.lastPreview
             )
@@ -351,7 +352,8 @@ object WatchRepository {
                 canReply = summary.canReply,
                 canMarkRead = summary.canMarkRead,
                 canSend = summary.canSend,
-                address = summary.address ?: thread.address,
+                address = if (summary.isGroup) null else summary.address ?: thread.address,
+                transport = summary.transport ?: thread.transport,
                 avatarId = summary.avatarId ?: thread.avatarId,
                 participants = summary.participants,
                 updatedAt = maxOf(thread.updatedAt, summary.lastTimestamp),
@@ -456,7 +458,7 @@ object WatchRepository {
             if (old != null && thread.updatedAt < old.updatedAt) return
         }
 
-        migrateThreadIds(thread.id, aliasesFor(thread.id, thread.address, thread.isGroup))
+        migrateThreadIds(thread.id, aliasesFor(thread.id, thread.address, thread.isGroup, thread.transport))
         pendingThreadRequests.remove(thread.id)
         val visible = _state.value.visibleThreadId == thread.id
         val markPhoneRead = connected && visible && thread.unread &&
@@ -863,6 +865,7 @@ object WatchRepository {
             timestamp = now,
             fromMe = true,
             status = "queued",
+            transport = thread?.transport ?: summary?.transport,
             replyTo = replyTo
         )
         val current = thread ?: summary?.let { item ->
@@ -876,6 +879,7 @@ object WatchRepository {
                 canMarkRead = item.canMarkRead,
                 canSend = item.canSend,
                 address = item.address,
+                transport = item.transport,
                 updatedAt = item.lastTimestamp
             )
         }
@@ -1111,6 +1115,19 @@ object WatchRepository {
      * With the Wear patch, an unknown address gets a temporary conversation so
      * OpenBubbles can create the chat on the first send.
      */
+    fun chatsByAddress(address: String): List<ThreadSummary> {
+        val normalized = Protocol.normalizeAddress(address) ?: return emptyList()
+        val state = _state.value
+        // Prefer current phone IDs over obsolete cached IDs for the same route.
+        val current = state.conversations.filter { it.recipientAddress() == normalized }
+        val cached = state.threads.values.map { it.toSummary() }.filter { candidate ->
+            candidate.recipientAddress() == normalized && current.none {
+                it.id == candidate.id || it.transport == candidate.transport
+            }
+        }
+        return (current + cached).sortedByDescending { it.lastTimestamp }
+    }
+
     fun findChatByAddress(address: String): String? {
         if (!initialized) return null
         val normalized = Protocol.normalizeAddress(address)
@@ -1120,15 +1137,14 @@ object WatchRepository {
             }
             return null
         }
-        val summary = _state.value.conversations.firstOrNull { candidate ->
-            !candidate.isGroup && Protocol.normalizeAddress(candidate.address) == normalized
+        val matches = chatsByAddress(normalized)
+        if (matches.size > 1) {
+            _state.update { it.copy(error = "This contact has more than one chat. Choose a service.") }
+            return null
         }
-        // The latest phone sync is authoritative. A cached thread can still
-        // carry the ID an older OpenBubbles version used and would 404.
-        val thread = _state.value.threads.values.firstOrNull { candidate ->
-            !candidate.isGroup && Protocol.normalizeAddress(candidate.address) == normalized
-        }
-        val id = summary?.id ?: thread?.id
+        // A single existing native chat is safe to open by contact. The exact ID
+        // is retained so the selected Google, SMS, or iMessage route cannot drift.
+        val id = matches.singleOrNull()?.id
         if (id == null) {
             if (!_state.value.directBridge) {
                 _state.update {
@@ -1210,17 +1226,18 @@ object WatchRepository {
             .filter { it.id.isNotBlank() }
             .distinctBy { it.id }
         if (result.error == null) discovered.forEach {
-            migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup))
+            migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup, it.transport))
         }
         _state.update { state ->
             val byAddress = state.conversations
                 .filterNot { it.isGroup }
-                .mapNotNull { summary -> Protocol.normalizeAddress(summary.address)?.let { it to summary } }
+                .mapNotNull { summary -> Protocol.normalizeAddress(summary.address ?: summary.participants.singleOrNull())
+                    ?.let { (it to summary.transport) to summary } }
                 .toMap()
             val merged = discovered.map { found ->
-                val foundAddress = Protocol.normalizeAddress(found.address)
+                val foundAddress = Protocol.normalizeAddress(found.address ?: found.participants.singleOrNull())
                 val old = state.conversations.firstOrNull { it.id == found.id }
-                    ?: foundAddress?.let { byAddress[it] }
+                    ?: foundAddress?.let { byAddress[it to found.transport] }
                 if (old == null || state.directBridge) found.copy(
                     title = Protocol.preferredConversationTitle(found.title, old?.title, found.id, found.address),
                     avatarId = found.avatarId ?: old?.avatarId
@@ -1233,13 +1250,15 @@ object WatchRepository {
                     messageCount = old.messageCount,
                     participants = found.participants.ifEmpty { old.participants },
                     address = found.address ?: old.address,
+                    transport = found.transport ?: old.transport,
                     avatarId = found.avatarId ?: old.avatarId
                 )
             }.map(::respectLocalRead)
             val mergedIds = merged.map { it.id }.toSet()
             val mergedAddresses = merged
                 .filterNot { it.isGroup }
-                .mapNotNull { Protocol.normalizeAddress(it.address) }
+                .mapNotNull { summary -> Protocol.normalizeAddress(summary.address ?: summary.participants.singleOrNull())
+                    ?.let { it to summary.transport } }
                 .toSet()
             state.copy(
                 discoveryRequestId = if (result.error == null && nextOffset != null) result.requestId else null,
@@ -1249,7 +1268,8 @@ object WatchRepository {
                     (state.conversations.filterNot { old ->
                         old.id in mergedIds ||
                             (!old.isGroup &&
-                                Protocol.normalizeAddress(old.address)?.let { it in mergedAddresses } == true)
+                                Protocol.normalizeAddress(old.address ?: old.participants.singleOrNull())
+                                    ?.let { address -> (address to old.transport) in mergedAddresses } == true)
                     } + merged).sortedByDescending { it.lastTimestamp }.take(MAX_DIRECTORY_SUMMARIES)
                 }
             )
@@ -1684,13 +1704,14 @@ object WatchRepository {
         persist()
     }
 
-    private fun aliasesFor(threadId: String, address: String?, isGroup: Boolean): Set<String> {
+    private fun aliasesFor(threadId: String, address: String?, isGroup: Boolean, transport: String?): Set<String> {
         if (isGroup || threadId.startsWith(NEW_THREAD_PREFIX)) return emptySet()
         val normalized = Protocol.normalizeAddress(address) ?: return emptySet()
         val state = _state.value
         return (state.conversations + state.threads.values.map { it.toSummary() })
             // Native chats can share a recipient; only the phone can confirm that their IDs are aliases.
-            .filter { it.id != threadId && !Protocol.isChatGuid(it.id) && it.recipientAddress() == normalized }
+            .filter { it.id != threadId && !Protocol.isChatGuid(it.id) &&
+                it.recipientAddress() == normalized && it.transport == transport }
             .map { it.id }.toSet()
     }
 
@@ -1761,7 +1782,7 @@ object WatchRepository {
 
     private fun WireMessage.asUnsent() = WireMessage(
         id = id, threadId = threadId, text = "Message unsent", timestamp = timestamp,
-        sender = sender, fromMe = fromMe, unsent = true, hasRetractedParts = hasRetractedParts
+        sender = sender, fromMe = fromMe, transport = transport, unsent = true, hasRetractedParts = hasRetractedParts
     )
 
     private fun mergeThread(incoming: WireThread): WireThread {
@@ -1800,7 +1821,10 @@ object WatchRepository {
                 if (optimistic != null) remote.remove(optimistic.id)
             }
             remote[message.id] = previous?.let {
-                val merged = message.mergeMediaFrom(it).copy(status = message.status ?: it.status)
+                val merged = message.mergeMediaFrom(it).copy(
+                    status = message.status ?: it.status,
+                    transport = message.transport ?: it.transport
+                )
                 // OpenBubbles stores the edit optimistically and rolls it back if delivery to Apple fails.
                 if (message.id in _state.value.editingMessages && !message.hasRetractedParts) {
                     merged.copy(text = it.text, editedAt = it.editedAt)
@@ -1843,6 +1867,7 @@ object WatchRepository {
             title = Protocol.preferredConversationTitle(incoming.title, old?.title
                 ?: _state.value.conversations.firstOrNull { it.id == incoming.id }?.title,
                 incoming.id, incoming.address ?: old?.address),
+            transport = incoming.transport ?: old?.transport,
             avatarId = incoming.avatarId ?: old?.avatarId
                 ?: _state.value.conversations.firstOrNull { it.id == incoming.id }?.avatarId,
             messages = allMessages, unread = unread,

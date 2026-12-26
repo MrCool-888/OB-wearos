@@ -351,7 +351,8 @@ private fun ConversationCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (summary.isGroup) "Group" else "Chat",
+                        text = listOfNotNull(transportDisplayName(summary.transport), if (summary.isGroup) "Group" else "Chat")
+                            .joinToString(" · "),
                         style = MaterialTheme.typography.bodyExtraSmall,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),

@@ -31,6 +31,10 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,7 @@ fun FindChatScreen(
     onDismissNotice: () -> Unit
 ) {
     val listState = rememberScalingLazyListState()
+    var choice by remember { mutableStateOf<String?>(null) }
     val recipients = state.directChats
     val groups = state.groups
 
@@ -65,7 +70,8 @@ fun FindChatScreen(
             ?.toString()
             ?.trim()
         if (!address.isNullOrEmpty()) {
-            WatchRepository.findChatByAddress(address)?.let(onOpenChat)
+            if (WatchRepository.chatsByAddress(address).size > 1) choice = address
+            else WatchRepository.findChatByAddress(address)?.let(onOpenChat)
         }
     }
 
@@ -114,6 +120,15 @@ fun FindChatScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+
+                choice?.let { address ->
+                    item { SectionHeader("Choose a service") }
+                    items(WatchRepository.chatsByAddress(address), key = { "route-${it.id}" }) { chat ->
+                        RecipientCard(state, chat) { onOpenChat(chat.id) }
+                    }
+                    item { Button(onClick = { choice = null }) { Text("Cancel") } }
+                    return@ScalingLazyColumn
                 }
 
                 val notice = state.error ?: state.info
@@ -225,7 +240,8 @@ private fun RecipientCard(state: WatchState, summary: ThreadSummary, onClick: ()
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(summary.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (summary.isGroup) "Group chat" else summary.address ?: "OpenBubbles conversation",
+                Text(listOfNotNull(transportDisplayName(summary.transport),
+                    if (summary.isGroup) "Group chat" else summary.address).joinToString(" · ").ifEmpty { "OpenBubbles" },
                     style = MaterialTheme.typography.bodyExtraSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupsProtocolTest {
+    @Test fun linkedChatsAreOpaqueAndRetainTheirRoute() {
+        val id = "chat_gmessages-chat-12345_67890"
+        assertTrue(Protocol.isChatGuid(id))
+        assertTrue(Protocol.isNotificationThreadId(id))
+        assertNull(Protocol.normalizeAddress(id))
+        assertEquals(id, Protocol.threadIdFromDataPath(Protocol.threadDataPath(id)))
+        for (bad in listOf("gmessages-chat-", "$id+other", "$id/other", "$id?foo", "$id;other"))
+            assertFalse(Protocol.isChatGuid(bad))
+        val thread = WireThread(id, "Test", transport = "RCS", messages = listOf(
+            WireMessage("m", id, "History", 123L, transport = "SMS")))
+        val decoded = Wire.decode<WireThread>(Wire.encode(thread))!!
+        assertEquals("RCS", decoded.toSummary().transport)
+        assertEquals("SMS", decoded.messages.single().transport)
+        assertNull(Wire.decode<WireThread>("""{"id":"old","title":"Older phone"}""")!!.transport)
+    }
+
     @Test fun nativeConversationIdsCannotBecomeRecipientAddresses() {
         for (id in listOf("550e8400-e29b-41d4-a716-446655440000", "abcdef01".repeat(8), "1".repeat(64),
             "abcdef01".repeat(9), "1".repeat(72))) {

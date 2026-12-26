@@ -130,7 +130,12 @@ fun ComposerScreen(
                 }
 
                 item {
-                    SectionHeader(if (replyTargetId == null) "Send message" else "Reply to message")
+                    val route = transportDisplayName(thread?.transport ?: summary?.transport)
+                    SectionHeader(when {
+                        replyTargetId != null -> "Reply to message"
+                        route != null -> "Send via $route"
+                        else -> "Send message"
+                    })
                 }
 
                 if (replyTargetId != null) {

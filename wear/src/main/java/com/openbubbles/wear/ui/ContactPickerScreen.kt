@@ -30,12 +30,20 @@ import com.openbubbles.wear.protocol.WatchContact
 fun ContactPickerScreen(state: WatchState, onBack: () -> Unit, onOpenChat: (String) -> Unit) {
     var query by remember { mutableStateOf(state.contactsQuery) }
     var selected by remember { mutableStateOf<WatchContact?>(null) }
+    var selectedAddress by remember { mutableStateOf<String?>(null) }
     var inputError by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = selected != null) { selected = null }
+    BackHandler(enabled = selected != null || selectedAddress != null) {
+        if (selectedAddress != null) selectedAddress = null else selected = null
+    }
     LaunchedEffect(state.phoneOnline) { if (state.phoneOnline) WatchRepository.requestContacts(query) }
     LaunchedEffect(state.contactsAccess) { if (state.contactsAccess == false) selected = null }
-    fun choose(contact: WatchContact, address: String) {
-        WatchRepository.findChatByAddress(address)?.let(onOpenChat)
+    fun choose(address: String) {
+        val matches = WatchRepository.chatsByAddress(address)
+        when (matches.size) {
+            0 -> WatchRepository.findChatByAddress(address)?.let(onOpenChat)
+            1 -> onOpenChat(matches.single().id)
+            else -> selectedAddress = address
+        }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -45,20 +53,38 @@ fun ContactPickerScreen(state: WatchState, onBack: () -> Unit, onOpenChat: (Stri
             }
         }
     }
-    Box(Modifier.fillMaxSize().swipeToDismiss { if (selected != null) selected = null else onBack() }) {
+    Box(Modifier.fillMaxSize().swipeToDismiss {
+        if (selectedAddress != null) selectedAddress = null else if (selected != null) selected = null else onBack()
+    }) {
         AppScaffold(timeText = { TimeText() }) {
             ScalingLazyColumn(modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 30.dp, bottom = 44.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                item { TextButton(onClick = { if (selected != null) selected = null else onBack() }) { Text("Back") } }
+                item { TextButton(onClick = {
+                    if (selectedAddress != null) selectedAddress = null else if (selected != null) selected = null else onBack()
+                }) { Text("Back") } }
                 item { Text(selected?.name ?: "Choose a contact", style = MaterialTheme.typography.titleSmall) }
                 val error = inputError ?: state.contactsError ?: state.error
                 if (error != null) item { NoticeCard(message = error, isError = true) }
                 val contact = selected
-                if (contact != null) {
+                val addressChoice = selectedAddress
+                if (addressChoice != null) {
+                    item {
+                        Text("Choose a service",
+                            style = MaterialTheme.typography.bodyExtraSmall)
+                    }
+                    items(WatchRepository.chatsByAddress(addressChoice), key = { "${addressChoice}:${it.id}" }) { summary ->
+                        Card(onClick = { onOpenChat(summary.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(summary.title, style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(transportDisplayName(summary.transport) ?: "OpenBubbles", style = MaterialTheme.typography.bodyExtraSmall)
+                        }
+                    }
+                    item { TextButton(onClick = { selectedAddress = null }) { Text("Back to contact") } }
+                } else if (contact != null) {
                     item { Text("Choose the number or email to open its saved OpenBubbles chat.", style = MaterialTheme.typography.bodyExtraSmall) }
                     items(contact.addresses, key = { it.address }) { address ->
-                        Card(onClick = { choose(contact, address.address) }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { choose(address.address) }, modifier = Modifier.fillMaxWidth()) {
                             Text(address.label.ifBlank { "Message" }, style = MaterialTheme.typography.labelSmall)
                             Text(address.address, style = MaterialTheme.typography.bodySmall)
                         }
@@ -90,7 +116,7 @@ fun ContactPickerScreen(state: WatchState, onBack: () -> Unit, onOpenChat: (Stri
                     }
                     items(matches, key = { it.id }) { entry ->
                         Card(onClick = {
-                            if (entry.addresses.size == 1) choose(entry, entry.addresses.single().address) else selected = entry
+                            if (entry.addresses.size == 1) choose(entry.addresses.single().address) else selected = entry
                         }, modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 ContactAvatar(state, entry.avatarId, initialsFor(entry.name), size = 32.dp)

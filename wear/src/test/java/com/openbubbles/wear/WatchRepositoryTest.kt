@@ -720,6 +720,44 @@ class WatchRepositoryTest {
         assertEquals(current.id, WatchRepository.findChatByAddress(address))
     }
 
+    @Test fun differentTransportChatsForSameContactRemainSeparateAndRequireExactChoice() {
+        val address = "+15551234567"
+        val imessage = WireThread(id = "notification-imessage", title = "Alex", address = address,
+            transport = "iMessage", updatedAt = 1000)
+        val rcs = WireThread(id = "chat_gmessages-chat-1", title = "Alex", address = address,
+            transport = "RCS", updatedAt = 2000)
+        state.value = WatchState(loading = false, threads = mapOf(imessage.id to imessage),
+            conversations = listOf(imessage.toSummary()), directBridge = true)
+
+        WatchRepository.onThread(rcs, connected = false)
+
+        assertEquals(setOf(imessage.id, rcs.id), state.value.threads.keys)
+        assertEquals(setOf(imessage.id, rcs.id), state.value.conversations.map { it.id }.toSet())
+        assertEquals(setOf(imessage.id, rcs.id), WatchRepository.chatsByAddress(address).map { it.id }.toSet())
+        assertNull(WatchRepository.findChatByAddress(address))
+        assertTrue(state.value.error.orEmpty().contains("more than one"))
+    }
+
+    @Test fun choosingAContactWithOneExistingChatOpensItsExactTransportChat() {
+        val thread = WireThread(id = "chat_gmessages-chat-1", title = "Alex", address = "+15551234567",
+            transport = "RCS")
+        state.value = WatchState(loading = false, threads = mapOf(thread.id to thread),
+            conversations = listOf(thread.toSummary()))
+        assertEquals(thread.id, WatchRepository.findChatByAddress(thread.address!!))
+    }
+
+    @Test fun chatDiscoveryDoesNotReplaceAnotherTransportForTheSameAddress() {
+        val imessage = WireThread(id = "chat_contact:legacy", title = "Alex", address = "+15551234567",
+            transport = "iMessage").toSummary()
+        val rcs = WireThread(id = "chat_gmessages-chat-1", title = "Alex", address = "+15551234567",
+            transport = "RCS").toSummary()
+        state.value = WatchState(loading = false, conversations = listOf(imessage), discoveryRequestId = "request")
+
+        WatchRepository.onGroups(GroupsResult(requestId = "request", chats = listOf(rcs)))
+
+        assertEquals(setOf(imessage.id, rcs.id), state.value.conversations.map { it.id }.toSet())
+    }
+
     @Test fun discoveryAcceptsOpenBubbles2ChatIds() {
         val group = WireThread(id = "chat_iMessage;+;chat123", title = "Family", isGroup = true).toSummary()
         val direct = WireThread(id = "chat_contact:42", title = "Alex").toSummary()

@@ -32,7 +32,8 @@ data class WireMessage(
     val hasRetractedParts: Boolean = false,
     val attachments: List<MessageAttachment> = emptyList(),
     val canEdit: Boolean = false,
-    val editedAt: Long = 0L
+    val editedAt: Long = 0L,
+    val transport: String? = null
 ) {
     fun canUnsendAt(now: Long = System.currentTimeMillis()): Boolean =
         canUnsend && fromMe && !unsent && timestamp > 0L && now >= timestamp && now - timestamp < 120_000L
@@ -182,7 +183,8 @@ data class WireThread(
     /** Message IDs/history are authoritative backend data, not notification-derived hashes. */
     val directHistory: Boolean = false,
     /** Content-addressed chat/contact photo transferred through the existing media channel. */
-    val avatarId: String? = null
+    val avatarId: String? = null,
+    val transport: String? = null
 ) {
     fun latestMessage(): WireMessage? = messages.maxByOrNull { it.timestamp }
 
@@ -206,7 +208,8 @@ data class WireThread(
             messageCount = messages.size,
             participants = participants,
             address = address,
-            avatarId = avatarId
+            avatarId = avatarId,
+            transport = transport
         )
     }
 }
@@ -225,7 +228,8 @@ data class ThreadSummary(
     val messageCount: Int = 0,
     val participants: List<String> = emptyList(),
     val address: String? = null,
-    val avatarId: String? = null
+    val avatarId: String? = null,
+    val transport: String? = null
 )
 
 @Serializable

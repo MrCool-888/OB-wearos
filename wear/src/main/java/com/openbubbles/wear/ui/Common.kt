@@ -46,6 +46,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal fun transportDisplayName(transport: String?): String? = when (transport?.lowercase()) {
+    "rcs" -> "RCS"
+    "sms" -> "SMS"
+    "mms" -> "MMS"
+    "imessage" -> "iMessage"
+    else -> null
+}
+
+internal fun outgoingBubbleColor(transport: String?): Color = when (transport?.lowercase()) {
+    "rcs" -> Color(0xFF168552)
+    "sms", "mms" -> Color(0xFF087E8B)
+    else -> Color(0xFF0066CC)
+}
+
 @Composable
 fun StatusDot(color: Color, modifier: Modifier = Modifier) {
     Box(

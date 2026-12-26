@@ -6,6 +6,14 @@ OpenBubbles Wear is an independent project and is not affiliated with or endorse
 
 The watch package identity is `com.openbubbles.messaging`. Keep it and its release signing key aligned with the phone patch so the Wear Data Layer can authenticate the companion.
 
+## Native RCS
+
+OpenBubbles Wear 3.3.0-dev.1 reads RCS, SMS and MMS conversations through OpenBubbles on your phone. Install the matching patched OpenBubbles build 20002309 with the updated **Wear companion bridge**. The original v1.13.0-dev.7 bridge predates this support.
+
+Set up RCS in OpenBubbles on your phone. Under **Settings → Morphe patches**, enable **Wear companion bridge**, then sync on the watch. You can read and send messages in OpenBubbles Wear without opening Google Messages on the watch. The phone handles delivery.
+
+When a contact has both RCS and iMessage conversations, select the labeled conversation you want. The composer shows the service for the selected thread. OpenBubbles on the phone chooses the service for new recipients and handles any fallback. Tapbacks, quoted replies and Unsend remain iMessage features on the watch.
+
 ## Message actions
 
 With a matching phone bridge build, hold an iMessage bubble for quick reactions or Reply. Your reactions are highlighted; select the same reaction again to remove it. Swipe an incoming bubble left or an outgoing bubble right to reply. Replies show their quoted original and reply count.
