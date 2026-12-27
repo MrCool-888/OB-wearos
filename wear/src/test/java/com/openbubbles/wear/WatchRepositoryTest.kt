@@ -15,6 +15,7 @@ import com.openbubbles.wear.protocol.MediaPayload
 import com.openbubbles.wear.protocol.SyncPayload
 import com.openbubbles.wear.protocol.WireMessage
 import com.openbubbles.wear.protocol.WireThread
+import com.openbubbles.wear.protocol.ThreadSummary
 import com.openbubbles.wear.protocol.WatchContact
 import com.openbubbles.wear.protocol.ContactAddress
 import com.openbubbles.wear.protocol.ContactsPage
@@ -56,6 +57,8 @@ class WatchRepositoryTest {
         fun field(name: String) = WatchRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
         field("initialized").setBoolean(null, true)
         field("appContext").set(null, context)
+        @Suppress("UNCHECKED_CAST")
+        (field("hiddenThreadIds").get(null) as MutableSet<String>).clear()
         // Drive transport results explicitly instead of racing real Play Services callbacks.
         field("queueFlushing").setBoolean(null, true)
         @Suppress("UNCHECKED_CAST")
@@ -167,6 +170,38 @@ class WatchRepositoryTest {
 
         assertEquals("avatar-abc", state.value.threads.getValue("chat").avatarId)
         assertEquals("avatar-abc", state.value.conversations.single().avatarId)
+    }
+
+    @Test fun syncHiddenIdsRemoveArchivedRowsWithoutInferringFromMissingBoundedSummaries() {
+        val archived = ThreadSummary(id = "archived", title = "Archived")
+        val stillPresent = ThreadSummary(id = "still-present", title = "Still present")
+        state.value = state.value.copy(conversations = listOf(archived, stillPresent))
+        val hidden = WatchRepository::class.java.getDeclaredField("hiddenThreadIds").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (hidden.get(null) as MutableSet<String>).clear()
+
+        WatchRepository.onSync(SyncPayload(generatedAt = System.currentTimeMillis(), phoneName = "Phone",
+            bridgeVersion = "3.3.0", conversations = listOf(stillPresent), hiddenThreadIds = listOf("archived")))
+
+        assertFalse(state.value.conversations.any { it.id == "archived" })
+        assertTrue(state.value.conversations.any { it.id == "still-present" })
+        assertTrue(state.value.queuedFor("chat"))
+        WatchRepository.onThread(WireThread(id = "archived", title = "Late cached thread"), connected = true)
+        assertFalse(state.value.conversations.any { it.id == "archived" })
+    }
+
+    @Test fun hiddenCachedTransportCannotBeSelectedByContactAddress() {
+        val rcs = WireThread(id = "rcs", title = "Alex", address = "+15551234567", transport = "RCS")
+        val imessage = WireThread(id = "imessage", title = "Alex", address = "+15551234567", transport = "iMessage")
+        @Suppress("UNCHECKED_CAST")
+        (WatchRepository::class.java.getDeclaredField("hiddenThreadIds").apply { isAccessible = true }
+            .get(null) as MutableSet<String>).apply { clear(); add(rcs.id) }
+        state.value = state.value.copy(
+            conversations = listOf(rcs.toSummary(), imessage.toSummary()),
+            threads = mapOf(rcs.id to rcs, imessage.id to imessage)
+        )
+
+        assertEquals(listOf(imessage.id), WatchRepository.chatsByAddress("+15551234567").map { it.id })
     }
 
     @Test fun avatarMediaFailureIsQuietButAttachmentFailureIsReported() {
@@ -720,7 +755,7 @@ class WatchRepositoryTest {
         assertEquals(current.id, WatchRepository.findChatByAddress(address))
     }
 
-    @Test fun differentTransportChatsForSameContactRemainSeparateAndRequireExactChoice() {
+    @Test fun sameNumberPrefersIMessageForLookupButKeepsBothHistories() {
         val address = "+15551234567"
         val imessage = WireThread(id = "notification-imessage", title = "Alex", address = address,
             transport = "iMessage", updatedAt = 1000)
@@ -733,9 +768,8 @@ class WatchRepositoryTest {
 
         assertEquals(setOf(imessage.id, rcs.id), state.value.threads.keys)
         assertEquals(setOf(imessage.id, rcs.id), state.value.conversations.map { it.id }.toSet())
-        assertEquals(setOf(imessage.id, rcs.id), WatchRepository.chatsByAddress(address).map { it.id }.toSet())
-        assertNull(WatchRepository.findChatByAddress(address))
-        assertTrue(state.value.error.orEmpty().contains("more than one"))
+        assertEquals(listOf(imessage.id), WatchRepository.chatsByAddress(address).map { it.id })
+        assertEquals(imessage.id, WatchRepository.findChatByAddress(address))
     }
 
     @Test fun choosingAContactWithOneExistingChatOpensItsExactTransportChat() {

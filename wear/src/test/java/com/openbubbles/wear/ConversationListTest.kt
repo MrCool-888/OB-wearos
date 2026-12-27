@@ -40,15 +40,25 @@ class ConversationListTest {
     }
 
     @Test fun sameRecipientOnDifferentTransportsKeepsSeparateRows() {
-        val imessage = dm.copy(id = "imessage", transport = "iMessage")
+        val imessage = dm.copy(id = "sms", transport = "SMS")
         val rcs = dm.copy(id = "rcs", transport = "RCS", lastTimestamp = 2000)
         val state = WatchState(conversations = listOf(imessage, rcs))
-        assertEquals(setOf("imessage", "rcs"), state.conversationsForDisplay.map { it.id }.toSet())
+        assertEquals(setOf("sms", "rcs"), state.conversationsForDisplay.map { it.id }.toSet())
     }
 
     @Test fun sameRecipientSameTransportStillCollapsesToLatestRow() {
         val first = dm.copy(transport = "RCS")
         val latest = dm.copy(id = "second", transport = "RCS", lastTimestamp = 2000)
         assertEquals(listOf(latest), WatchState(conversations = listOf(first, latest)).conversationsForDisplay)
+    }
+
+    @Test fun rcsCopyIsHiddenOnlyWhenAnExactRecipientImessageRowExists() {
+        val imessage = dm.copy(id = "imessage", transport = "iMessage", lastTimestamp = 1_000)
+        val rcs = dm.copy(id = "rcs", transport = "RCS", lastTimestamp = 2_000)
+        val differentRecipient = rcs.copy(id = "other-rcs", address = "+15557654321")
+        val state = WatchState(conversations = listOf(imessage, rcs, differentRecipient))
+
+        assertEquals(setOf("imessage", "other-rcs"), state.conversationsForDisplay.map { it.id }.toSet())
+        assertEquals(3, state.conversations.size)
     }
 }

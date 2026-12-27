@@ -247,7 +247,9 @@ data class SyncPayload(
     /** True when the patched OpenBubbles IPC service answered on the phone. */
     val directBridge: Boolean = false,
     /** Actionable backend status, such as why the patched OB service is unavailable. */
-    val backendState: String = ""
+    val backendState: String = "",
+    /** Explicit inbox exclusions. A missing summary alone can mean a truncated page. */
+    val hiddenThreadIds: List<String> = emptyList()
 )
 
 @Serializable

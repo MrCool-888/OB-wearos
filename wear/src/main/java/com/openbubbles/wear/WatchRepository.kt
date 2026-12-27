@@ -129,11 +129,20 @@ data class WatchState(
     val queuedCount: Int get() = queuedSends.size
     val canPostNotifications: Boolean get() = alertsEnabled && notificationPermission
     val contactsLoading: Boolean get() = contactsRequestId != null
-    val conversationsForDisplay: List<ThreadSummary> get() = conversations
-        .groupBy { summary -> summary.recipientAddress()?.let { "recipient:$it:${summary.transport ?: "unknown"}" } ?: "chat:${summary.id}" }
-        .values.map { copies ->
+    val conversationsForDisplay: List<ThreadSummary> get() {
+        val sameTransport = conversations.groupBy { summary ->
+            summary.recipientAddress()?.let { "recipient:$it:${summary.transport.normalizedTransport()}" } ?: "chat:${summary.id}"
+        }.values.map { copies ->
             copies.maxWith(compareBy<ThreadSummary> { it.unread }.thenBy { it.lastTimestamp }.thenBy { it.id })
+        }
+        val imessageRecipients = sameTransport.asSequence()
+            .filter { it.transport.normalizedTransport() == "imessage" }
+            .mapNotNull { it.recipientAddress() }
+            .toSet()
+        return sameTransport.filterNot { summary ->
+            summary.transport.normalizedTransport() == "rcs" && summary.recipientAddress() in imessageRecipients
         }.sortedByDescending { it.lastTimestamp }
+    }
     val groups: List<ThreadSummary> get() = conversationsForDisplay.filter { it.isGroup }
     val directChats: List<ThreadSummary> get() = conversationsForDisplay.filterNot { it.isGroup }
 
@@ -144,6 +153,12 @@ data class WatchState(
             ?: threads[threadId]?.let { it.canReply || it.canSend } ?: false
         return capable || (directBridge && threadId.startsWith("new:"))
     }
+}
+
+private fun String?.normalizedTransport(): String = when (this?.trim()?.lowercase()) {
+    "imessage", "i-message" -> "imessage"
+    "rcs" -> "rcs"
+    else -> this?.trim()?.lowercase().orEmpty().ifEmpty { "unknown" }
 }
 
 object WatchRepository {
@@ -187,6 +202,7 @@ object WatchRepository {
     private const val KEY_PROTOCOL_VERSION = "protocol_version"
     private const val KEY_RELAY_ENABLED = "relay_enabled"
     private const val KEY_LAST_SYNC = "last_sync"
+    private const val KEY_HIDDEN_THREAD_IDS = "hidden_thread_ids"
     private const val KEY_PHONE_GENERATED = "phone_generated"
     private const val KEY_READ_AT = "read_at:"
     private const val KEY_MEDIA_PREFIX = "media:"
@@ -222,6 +238,7 @@ object WatchRepository {
     val state: StateFlow<WatchState> = _state.asStateFlow()
 
     private var initialized = false
+    private val hiddenThreadIds = mutableSetOf<String>()
     private var lastSyncRequestAt = 0L
     @Volatile private var discoveryOffset = 0
     private var dataLayerRestoreStarted = false
@@ -254,11 +271,13 @@ object WatchRepository {
             ?: Protocol.DEFAULT_QUICK_REPLIES
         val media = loadMedia(prefs, app)
         val restoredQueue = loadQueue(prefs)
+        hiddenThreadIds.clear()
+        hiddenThreadIds += prefs.getStringSet(KEY_HIDDEN_THREAD_IDS, emptySet()).orEmpty()
         val queued = restoredQueue.filterNot { it.dispatching }
         val reconciledThreads = reconcileQueuedMessages(threads, queued)
         _state.value = WatchState(
             loading = false,
-            conversations = conversations,
+            conversations = conversations.filterNot { it.id in hiddenThreadIds },
             threads = reconciledThreads,
             media = media,
             phoneName = prefs.getString(KEY_PHONE_NAME, "").orEmpty(),
@@ -318,9 +337,14 @@ object WatchRepository {
         }
     }
 
+    @Synchronized
     fun onSync(payload: SyncPayload, fromCache: Boolean = false) {
         if (!initialized) return
         if (payload.generatedAt > 0L && payload.generatedAt < _state.value.phoneGeneratedAt) return
+        if (!fromCache || payload.hiddenThreadIds.isNotEmpty()) {
+            hiddenThreadIds.clear()
+            hiddenThreadIds += payload.hiddenThreadIds.filter(String::isNotBlank)
+        }
         applySync(payload, connected = !fromCache)
         if (!fromCache) flushQueue()
     }
@@ -330,7 +354,7 @@ object WatchRepository {
         val previous = _state.value
         val wasReady = previous.connected && previous.relayEnabled && previous.directBridge
         payload.conversations.forEach { migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup, it.transport)) }
-        val summaries = payload.conversations.map { incoming ->
+        val summaries = payload.conversations.filterNot { it.id in hiddenThreadIds }.map { incoming ->
             val old = _state.value.conversations.firstOrNull { it.id == incoming.id }
             val latest = _state.value.threads[incoming.id]?.latestMessage()
             incoming.copy(
@@ -361,9 +385,10 @@ object WatchRepository {
             )
         }
         val localSummaries = existingThreads.values.filter { thread ->
-            thread.id !in byId && (_state.value.queuedFor(thread.id) || pendingSends.containsValue(thread.id))
+            thread.id !in byId && thread.id !in hiddenThreadIds &&
+                (_state.value.queuedFor(thread.id) || pendingSends.containsValue(thread.id))
         }.map { it.toSummary() }
-        val retainedSummaries = _state.value.conversations.filter { it.id !in byId }
+        val retainedSummaries = _state.value.conversations.filter { it.id !in byId && it.id !in hiddenThreadIds }
         _state.update { current ->
             current.copy(
                 loading = false,
@@ -395,6 +420,7 @@ object WatchRepository {
         }
         persist()
         if (payload.contactsAccess == false) persistContacts()
+        persistHiddenThreadIds()
         if (connected) {
             // A chat opened before the bridge reconnects was only marked read locally.
             val visible = _state.value.visibleThreadId
@@ -452,6 +478,7 @@ object WatchRepository {
         hideAlertPreview: Boolean = false
     ) {
         if (!initialized) return
+        if (thread.id in hiddenThreadIds) return
         // Backend deletions can lower last activity; it is not an authoritative snapshot revision.
         if (!connected && !thread.directHistory) {
             val old = _state.value.threads[thread.id]
@@ -1115,17 +1142,22 @@ object WatchRepository {
      * With the Wear patch, an unknown address gets a temporary conversation so
      * OpenBubbles can create the chat on the first send.
      */
+    @Synchronized
     fun chatsByAddress(address: String): List<ThreadSummary> {
         val normalized = Protocol.normalizeAddress(address) ?: return emptyList()
         val state = _state.value
         // Prefer current phone IDs over obsolete cached IDs for the same route.
-        val current = state.conversations.filter { it.recipientAddress() == normalized }
-        val cached = state.threads.values.map { it.toSummary() }.filter { candidate ->
-            candidate.recipientAddress() == normalized && current.none {
-                it.id == candidate.id || it.transport == candidate.transport
-            }
-        }
-        return (current + cached).sortedByDescending { it.lastTimestamp }
+        val current = state.conversations.filter { it.id !in hiddenThreadIds && it.recipientAddress() == normalized }
+        val cached = state.threads.values.asSequence().filterNot { it.id in hiddenThreadIds }
+            .map { it.toSummary() }.filter { candidate ->
+                candidate.recipientAddress() == normalized && current.none {
+                    it.id == candidate.id || it.transport == candidate.transport
+                }
+            }.toList()
+        val matches = current + cached
+        val hasIMessage = matches.any { it.transport.normalizedTransport() == "imessage" }
+        return matches.filterNot { hasIMessage && it.transport.normalizedTransport() == "rcs" }
+            .sortedByDescending { it.lastTimestamp }
     }
 
     fun findChatByAddress(address: String): String? {
@@ -1224,13 +1256,14 @@ object WatchRepository {
         }
         val discovered = (result.groups + result.chats)
             .filter { it.id.isNotBlank() }
+            .filterNot { it.id in hiddenThreadIds }
             .distinctBy { it.id }
         if (result.error == null) discovered.forEach {
             migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup, it.transport))
         }
         _state.update { state ->
             val byAddress = state.conversations
-                .filterNot { it.isGroup }
+                .filterNot { it.isGroup || it.id in hiddenThreadIds }
                 .mapNotNull { summary -> Protocol.normalizeAddress(summary.address ?: summary.participants.singleOrNull())
                     ?.let { (it to summary.transport) to summary } }
                 .toMap()
@@ -1265,7 +1298,7 @@ object WatchRepository {
                 discoveryNotice = if (result.nextOffset == MAX_DIRECTORY_SUMMARIES) "Showing the first $MAX_DIRECTORY_SUMMARIES chats."
                     else if (result.error != null || nextOffset == null) result.error ?: result.note else null,
                 conversations = if (result.error != null) state.conversations else {
-                    (state.conversations.filterNot { old ->
+                    (state.conversations.filterNot { old -> old.id in hiddenThreadIds ||
                         old.id in mergedIds ||
                             (!old.isGroup &&
                                 Protocol.normalizeAddress(old.address ?: old.participants.singleOrNull())
@@ -1282,6 +1315,12 @@ object WatchRepository {
             discoveryOffset = 0
         }
         persist()
+    }
+
+    @Synchronized
+    private fun persistHiddenThreadIds() {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit()
+            ?.putStringSet(KEY_HIDDEN_THREAD_IDS, hiddenThreadIds.toSet())?.apply()
     }
 
     /**
