@@ -62,6 +62,21 @@ class ConversationListTest {
         assertEquals(listOf(latest), WatchState(conversations = listOf(first, latest)).conversationsForDisplay)
     }
 
+    @Test fun transportlessLegacySummaryDoesNotCompeteWithOneCurrentRoute() {
+        val legacy = dm.copy(id = "legacy", transport = null, lastTimestamp = 3000)
+        val current = dm.copy(id = "current", transport = "iMessage", lastTimestamp = 1000)
+        assertEquals(listOf(current), WatchState(conversations = listOf(legacy, current)).conversationsForDisplay)
+        assertEquals(listOf(current), WatchState(conversations = listOf(legacy, current)).directChats)
+    }
+
+    @Test fun transportlessLegacySummaryStaysWhenCurrentRoutesAreAmbiguous() {
+        val legacy = dm.copy(id = "legacy", transport = null)
+        val sms = dm.copy(id = "sms", transport = "SMS")
+        val rcs = dm.copy(id = "rcs", transport = "RCS")
+        assertEquals(setOf("legacy", "sms", "rcs"),
+            WatchState(conversations = listOf(legacy, sms, rcs)).conversationsForDisplay.map { it.id }.toSet())
+    }
+
     @Test fun rcsCopyIsHiddenOnlyWhenAnExactRecipientImessageRowExists() {
         val imessage = dm.copy(id = "imessage", transport = "iMessage", lastTimestamp = 1_000)
         val rcs = dm.copy(id = "rcs", transport = "RCS", lastTimestamp = 2_000)

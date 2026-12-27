@@ -88,6 +88,19 @@ private fun canonicalRecipientAddress(raw: String?): String? = Protocol.normaliz
 private fun ThreadSummary.recipientAddress(): String? = if (isGroup) null else
     canonicalRecipientAddress(address) ?: canonicalRecipientAddress(participants.singleOrNull())
 
+/** A legacy cached row without a route cannot compete with a unique current route. */
+private fun hideUnroutedLegacyDuplicates(summaries: List<ThreadSummary>): List<ThreadSummary> {
+    val routesByRecipient = summaries.asSequence()
+        .filter { !it.isGroup && !it.transport.isNullOrBlank() }
+        .mapNotNull { summary -> summary.recipientAddress()?.let { it to summary.transport.normalizedTransport() } }
+        .groupBy({ it.first }, { it.second })
+        .mapValues { (_, routes) -> routes.distinct() }
+    return summaries.filterNot { summary ->
+        !summary.isGroup && summary.transport.isNullOrBlank() &&
+            summary.recipientAddress()?.let { routesByRecipient[it]?.size == 1 } == true
+    }
+}
+
 /** Null means the participant list may be only a display-name or truncated alias list. */
 private fun fullParticipantRoster(participants: List<String>): String? {
     // WireThread.forTransport caps this field at 12; a list that reaches the
@@ -165,13 +178,14 @@ data class WatchState(
                 else summary.recipientAddress()?.let { "recipient:$it" }
             }
             .toSet()
-        return sameIdentity.filterNot { summary ->
+        val routed = sameIdentity.filterNot { summary ->
             if (summary.transport.normalizedTransport() != "rcs") false else {
                 val identity = if (summary.isGroup) fullParticipantRoster(summary.participants)?.let { "group:$it" }
                     else summary.recipientAddress()?.let { "recipient:$it" }
                 identity != null && identity in imessageIdentities
             }
-        }.sortedByDescending { it.lastTimestamp }
+        }
+        return hideUnroutedLegacyDuplicates(routed).sortedByDescending { it.lastTimestamp }
     }
     val groups: List<ThreadSummary> get() = conversationsForDisplay.filter { it.isGroup }
     val directChats: List<ThreadSummary> get() = conversationsForDisplay.filterNot { it.isGroup }
@@ -385,12 +399,11 @@ object WatchRepository {
         val wasReady = previous.connected && previous.relayEnabled && previous.directBridge
         payload.conversations.forEach { migrateThreadIds(it.id, aliasesFor(it.id, it.address, it.isGroup, it.transport)) }
         val summaries = payload.conversations.filterNot { it.id in hiddenThreadIds }.map { incoming ->
-            val old = _state.value.conversations.firstOrNull { it.id == incoming.id }
+            val old = _state.value.conversations.firstOrNull { it.id == incoming.id && it.isGroup == incoming.isGroup }
             val latest = _state.value.threads[incoming.id]?.latestMessage()
             incoming.copy(
                 title = Protocol.preferredConversationTitle(incoming.title, old?.title, incoming.id, incoming.address),
                 avatarId = incoming.avatarId ?: old?.avatarId,
-                transport = incoming.transport ?: old?.transport,
                 lastPreview = if (latest?.unsent == true && incoming.lastTimestamp == latest.timestamp)
                     latest.displayText else incoming.lastPreview
             )
@@ -406,9 +419,9 @@ object WatchRepository {
                 canReply = summary.canReply,
                 canMarkRead = summary.canMarkRead,
                 canSend = summary.canSend,
-                address = if (summary.isGroup) null else summary.address ?: thread.address,
-                transport = summary.transport ?: thread.transport,
-                avatarId = summary.avatarId ?: thread.avatarId,
+                address = if (summary.isGroup) null else summary.address ?: thread.address.takeIf { !thread.isGroup },
+                transport = summary.transport,
+                avatarId = summary.avatarId ?: thread.avatarId.takeIf { thread.isGroup == summary.isGroup },
                 participants = summary.participants,
                 updatedAt = maxOf(thread.updatedAt, summary.lastTimestamp),
                 lastPreview = summary.lastPreview
@@ -1186,7 +1199,9 @@ object WatchRepository {
             }.toList()
         val matches = current + cached
         val hasIMessage = matches.any { it.transport.normalizedTransport() == "imessage" }
-        return matches.filterNot { hasIMessage && it.transport.normalizedTransport() == "rcs" }
+        return hideUnroutedLegacyDuplicates(matches.filterNot {
+            hasIMessage && it.transport.normalizedTransport() == "rcs"
+        })
             .sortedByDescending { it.lastTimestamp }
     }
 
@@ -1301,21 +1316,17 @@ object WatchRepository {
                 .toMap()
             val merged = discovered.map { found ->
                 val foundAddress = canonicalRecipientAddress(found.address ?: found.participants.singleOrNull())
-                val old = state.conversations.firstOrNull { it.id == found.id }
+                val old = state.conversations.firstOrNull { it.id == found.id && it.isGroup == found.isGroup }
                     ?: foundAddress?.let { byAddress[it to found.transport.normalizedTransport()] }
                 if (old == null || state.directBridge) found.copy(
                     title = Protocol.preferredConversationTitle(found.title, old?.title, found.id, found.address),
                     avatarId = found.avatarId ?: old?.avatarId
                 ) else found.copy(
                     title = Protocol.preferredConversationTitle(found.title, old.title, found.id, found.address),
-                    isGroup = found.isGroup || old.isGroup,
                     unread = old.unread,
                     lastTimestamp = old.lastTimestamp,
                     lastPreview = old.lastPreview,
                     messageCount = old.messageCount,
-                    participants = found.participants.ifEmpty { old.participants },
-                    address = found.address ?: old.address,
-                    transport = found.transport ?: old.transport,
                     avatarId = found.avatarId ?: old.avatarId
                 )
             }.map(::respectLocalRead)
@@ -1933,13 +1944,16 @@ object WatchRepository {
             .sortedBy { it.timestamp }
         val readAt = readAt(incoming.id)
         val unread = incoming.unread && incoming.lastActivity() > readAt
+        // A reclassified imported DM retains history, never the old group's title or artwork.
+        val previousIdentity = old?.takeIf { it.isGroup == incoming.isGroup }
+        val summary = _state.value.conversations.firstOrNull {
+            it.id == incoming.id && it.isGroup == incoming.isGroup
+        }
         return incoming.copy(
-            title = Protocol.preferredConversationTitle(incoming.title, old?.title
-                ?: _state.value.conversations.firstOrNull { it.id == incoming.id }?.title,
-                incoming.id, incoming.address ?: old?.address),
-            transport = incoming.transport ?: old?.transport,
-            avatarId = incoming.avatarId ?: old?.avatarId
-                ?: _state.value.conversations.firstOrNull { it.id == incoming.id }?.avatarId,
+            title = Protocol.preferredConversationTitle(incoming.title, previousIdentity?.title
+                ?: summary?.title, incoming.id, incoming.address ?: previousIdentity?.address),
+            transport = incoming.transport ?: previousIdentity?.transport,
+            avatarId = incoming.avatarId ?: previousIdentity?.avatarId ?: summary?.avatarId,
             messages = allMessages, unread = unread,
             directHistory = incoming.directHistory || old?.directHistory == true)
     }

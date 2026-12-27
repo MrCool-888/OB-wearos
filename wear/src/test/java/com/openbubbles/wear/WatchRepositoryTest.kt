@@ -160,6 +160,24 @@ class WatchRepositoryTest {
         assertTrue(state.value.editingMessages.isEmpty())
     }
 
+    @Test fun importedGroupBecomesDirectWithoutReusingOldTitleOrAvatar() {
+        val old = WireThread(id = "chat_gmessages-chat-123", title = "Alex & Me",
+            isGroup = true, avatarId = "group-art", transport = "RCS")
+        state.value = state.value.copy(threads = mapOf(old.id to old), conversations = listOf(old.toSummary()))
+        val address = "+12025550124"
+        val dm = WireThread(id = old.id, title = address, address = address,
+            participants = listOf(address), isGroup = false, transport = "RCS")
+        WatchRepository.onSync(SyncPayload(generatedAt = System.currentTimeMillis(), phoneName = "Phone",
+            bridgeVersion = "3.3.0-dev.4", conversations = listOf(dm.toSummary())))
+        assertEquals(address, state.value.directChats.single().title)
+        assertNull(state.value.directChats.single().avatarId)
+        assertTrue(state.value.groups.isEmpty())
+        val thread = state.value.threads.getValue(old.id)
+        assertFalse(thread.isGroup)
+        assertEquals(listOf(address), thread.participants)
+        assertNull(thread.avatarId)
+    }
+
     @Test fun avatarMetadataSurvivesThreadRefreshWithoutAvatar() {
         val original = WireThread(id = "chat", title = "Group", isGroup = true, avatarId = "avatar-abc")
         state.value = state.value.copy(threads = mapOf(original.id to original),

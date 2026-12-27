@@ -21,8 +21,8 @@ android {
         applicationId = rootProject.extra["companionApplicationId"] as String
         minSdk = 30
         targetSdk = 35
-        versionCode = 37
-        versionName = "3.3.0-dev.3"
+        versionCode = 38
+        versionName = "3.3.0-dev.4"
     }
 
     signingConfigs {
