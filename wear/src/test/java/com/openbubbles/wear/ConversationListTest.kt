@@ -7,6 +7,16 @@ import org.junit.Test
 class ConversationListTest {
     private val dm = ThreadSummary(id = "first", title = "Alex", address = "+15551234567", lastTimestamp = 1000)
 
+    @Test fun localNumberMatchesCountryCodeAndDistinctSameServiceGroupsSurvive() {
+        val local = dm.copy(id = "rcs", address = "(555) 123-4567", transport = "RCS")
+        val apple = dm.copy(transport = "iMessage")
+        val team = dm.copy(id = "team", isGroup = true, transport = "iMessage",
+            participants = listOf("+15551234567", "+15557654321"))
+        val family = team.copy(id = "family")
+        val rows = WatchState(conversations = listOf(apple, local, team, family)).conversationsForDisplay
+        assertEquals(setOf(apple.id, team.id, family.id), rows.map { it.id }.toSet())
+    }
+
     @Test fun sameRecipientHasOneRowWithoutChangingTheUnderlyingDirectory() {
         val latest = dm.copy(id = "second", address = "tel:+1 (555) 123-4567", lastTimestamp = 2000)
         val state = WatchState(conversations = listOf(dm, latest))
@@ -60,5 +70,25 @@ class ConversationListTest {
 
         assertEquals(setOf("imessage", "other-rcs"), state.conversationsForDisplay.map { it.id }.toSet())
         assertEquals(3, state.conversations.size)
+    }
+
+    @Test fun phoneNumbersWithAndWithoutInternationalPrefixShareCanonicalIdentity() {
+        val imessage = dm.copy(id = "imessage", address = "+1 (555) 123-4567", transport = "iMessage")
+        val rcs = dm.copy(id = "rcs", address = "1 555 123 4567", transport = "RCS", lastTimestamp = 2000)
+        assertEquals(listOf(imessage), WatchState(conversations = listOf(imessage, rcs)).conversationsForDisplay)
+    }
+
+    @Test fun fullGroupRosterCollapsesAliasesButTruncatedRosterNeverMatches() {
+        val group = dm.copy(id = "group-a", isGroup = true,
+            participants = listOf("+1 (555) 123-4567", "alice@example.com", "+1 555 765 4321"),
+            transport = "iMessage")
+        val alias = group.copy(id = "group-b", participants = listOf("alice@example.com", "+15551234567", "+15557654321"),
+            transport = "RCS", lastTimestamp = 2000)
+        assertEquals(listOf(group), WatchState(conversations = listOf(group, alias)).conversationsForDisplay)
+
+        val truncated = alias.copy(participants = listOf("alice@example.com", "+15551234567", "Group …"))
+        assertEquals(2, WatchState(conversations = listOf(group, truncated)).conversationsForDisplay.size)
+        val capped = alias.copy(participants = List(12) { "+1555${it.toString().padStart(7, '0')}" })
+        assertEquals(2, WatchState(conversations = listOf(group, capped)).conversationsForDisplay.size)
     }
 }

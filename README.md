@@ -8,11 +8,11 @@ The watch package identity is `com.openbubbles.messaging`. Keep it and its relea
 
 ## Native RCS
 
-OpenBubbles Wear 3.3.0-dev.2 reads RCS, SMS and MMS conversations through OpenBubbles on your phone. Install the matching patched OpenBubbles build 20002309 with the updated **Wear companion bridge**. The original v1.13.0-dev.7 bridge predates this support.
+OpenBubbles Wear 3.3.0-dev.3 reads RCS, SMS and MMS conversations through OpenBubbles on your phone. Install the matching patched OpenBubbles build 20002309 with the updated **Wear companion bridge**. The original v1.13.0-dev.7 bridge predates this support.
 
 Set up RCS in OpenBubbles on your phone. Under **Settings → Morphe patches**, enable **Wear companion bridge**, then sync on the watch. You can read and send messages in OpenBubbles Wear without opening Google Messages on the watch. The phone handles delivery.
 
-When the same people have both an RCS thread and an iMessage thread, the inbox shows iMessage. The phone compares the full set of numbers, regardless of order. Both message histories are preserved. Chats archived in Google Messages disappear from the watch after OpenBubbles refreshes its linked inbox and the watch syncs. The composer shows the service for the selected thread. OpenBubbles on the phone chooses the service for new recipients and handles any fallback. Tapbacks, quoted replies and Unsend remain iMessage features on the watch.
+When the same people have both an RCS thread and an iMessage thread, the inbox shows iMessage. The phone compares the full set of numbers, regardless of order. Both message histories are preserved. You can also archive a conversation directly from its details in OpenBubbles on your phone and restore it in **Settings → Morphe patches → Archived chats**. Chats archived in Google Messages disappear from the watch after OpenBubbles refreshes its linked inbox and the watch syncs. The composer shows the service for the selected thread. OpenBubbles on the phone chooses the service for new recipients and handles any fallback. Tapbacks, quoted replies and Unsend remain iMessage features on the watch.
 
 ## Message actions
 

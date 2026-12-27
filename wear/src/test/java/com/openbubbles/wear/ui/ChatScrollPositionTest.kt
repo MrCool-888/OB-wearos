@@ -20,6 +20,13 @@ class ChatScrollPositionTest {
         assertEquals(2, position.messageCount)
     }
 
+    @Test fun initialScrollWaitsForAnExistingListScrollToFinish() {
+        val position = ChatScrollPosition()
+        assertFalse(position.update(listOf(first), atLatest = false, scrolling = true))
+        assertTrue(position.update(listOf(first), atLatest = false, scrolling = false))
+        assertFalse(position.update(listOf(first.copy(status = "read")), atLatest = true, scrolling = false))
+    }
+
     @Test fun newMessageFollowsOnlyWhenAlreadyNearLatestAndNotScrolling() {
         for ((atLatest, scrolling) in listOf(true to false, false to false, true to true)) {
             val position = ChatScrollPosition()

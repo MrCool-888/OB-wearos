@@ -32,6 +32,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,10 +90,18 @@ fun ChatScreen(
         WatchRepository.requestThread(threadId)
     }
     LaunchedEffect(threadId, messages.map { it.id }) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        // The first phone response can arrive before the list has measured the
+        // message rows. Wait for that layout without restarting our own scroll.
+        val latestIndex = messages.size + 1 // header, status, then message rows
+        if (scrollPosition.messageCount == 0) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount > latestIndex && !listState.isScrollInProgress }
+                .first { it }
+        }
         if (scrollPosition.update(messages,
                 atLatest = listState.centerItemIndex >= scrollPosition.messageCount,
                 scrolling = listState.isScrollInProgress)) {
-            runCatching { listState.scrollToItem(messages.size + 1) }
+            listState.scrollToItem(latestIndex)
         }
     }
 

@@ -79,8 +79,27 @@ data class WatchMedia(
     val isGif: Boolean get() = mimeType == "image/gif"
 }
 
+private fun canonicalRecipientAddress(raw: String?): String? = Protocol.normalizeAddress(raw)?.let { normalized ->
+    if ('@' in normalized) normalized else normalized.filter(Char::isDigit).let { digits ->
+        if (digits.length == 11 && digits.startsWith('1')) digits.drop(1) else digits
+    }
+}
+
 private fun ThreadSummary.recipientAddress(): String? = if (isGroup) null else
-    Protocol.normalizeAddress(address) ?: Protocol.normalizeAddress(participants.singleOrNull())
+    canonicalRecipientAddress(address) ?: canonicalRecipientAddress(participants.singleOrNull())
+
+/** Null means the participant list may be only a display-name or truncated alias list. */
+private fun fullParticipantRoster(participants: List<String>): String? {
+    // WireThread.forTransport caps this field at 12; a list that reaches the
+    // cap may have lost members, so it cannot establish group identity.
+    if (participants.size < 2 || participants.size >= 12) return null
+    val normalized = participants.map { raw ->
+        if (raw.contains("...") || raw.contains('…')) return null
+        canonicalRecipientAddress(raw) ?: return null
+    }
+    if (normalized.distinct().size != normalized.size) return null
+    return normalized.sorted().joinToString("|")
+}
 
 data class WatchState(
     val loading: Boolean = true,
@@ -130,17 +149,28 @@ data class WatchState(
     val canPostNotifications: Boolean get() = alertsEnabled && notificationPermission
     val contactsLoading: Boolean get() = contactsRequestId != null
     val conversationsForDisplay: List<ThreadSummary> get() {
-        val sameTransport = conversations.groupBy { summary ->
-            summary.recipientAddress()?.let { "recipient:$it:${summary.transport.normalizedTransport()}" } ?: "chat:${summary.id}"
+        val sameIdentity = conversations.groupBy { summary ->
+            when {
+                !summary.isGroup && summary.recipientAddress() != null ->
+                    "recipient:${summary.recipientAddress()}:${summary.transport.normalizedTransport()}"
+                else -> "chat:${summary.id}"
+            }
         }.values.map { copies ->
             copies.maxWith(compareBy<ThreadSummary> { it.unread }.thenBy { it.lastTimestamp }.thenBy { it.id })
         }
-        val imessageRecipients = sameTransport.asSequence()
+        val imessageIdentities = sameIdentity.asSequence()
             .filter { it.transport.normalizedTransport() == "imessage" }
-            .mapNotNull { it.recipientAddress() }
+            .mapNotNull { summary ->
+                if (summary.isGroup) fullParticipantRoster(summary.participants)?.let { "group:$it" }
+                else summary.recipientAddress()?.let { "recipient:$it" }
+            }
             .toSet()
-        return sameTransport.filterNot { summary ->
-            summary.transport.normalizedTransport() == "rcs" && summary.recipientAddress() in imessageRecipients
+        return sameIdentity.filterNot { summary ->
+            if (summary.transport.normalizedTransport() != "rcs") false else {
+                val identity = if (summary.isGroup) fullParticipantRoster(summary.participants)?.let { "group:$it" }
+                    else summary.recipientAddress()?.let { "recipient:$it" }
+                identity != null && identity in imessageIdentities
+            }
         }.sortedByDescending { it.lastTimestamp }
     }
     val groups: List<ThreadSummary> get() = conversationsForDisplay.filter { it.isGroup }
@@ -1144,7 +1174,7 @@ object WatchRepository {
      */
     @Synchronized
     fun chatsByAddress(address: String): List<ThreadSummary> {
-        val normalized = Protocol.normalizeAddress(address) ?: return emptyList()
+        val normalized = canonicalRecipientAddress(address) ?: return emptyList()
         val state = _state.value
         // Prefer current phone IDs over obsolete cached IDs for the same route.
         val current = state.conversations.filter { it.id !in hiddenThreadIds && it.recipientAddress() == normalized }
@@ -1162,6 +1192,8 @@ object WatchRepository {
 
     fun findChatByAddress(address: String): String? {
         if (!initialized) return null
+        // Keep the dial string for a new placeholder; comparison uses the
+        // canonical form inside chatsByAddress and recipientAddress.
         val normalized = Protocol.normalizeAddress(address)
         if (normalized == null) {
             _state.update {
@@ -1264,13 +1296,13 @@ object WatchRepository {
         _state.update { state ->
             val byAddress = state.conversations
                 .filterNot { it.isGroup || it.id in hiddenThreadIds }
-                .mapNotNull { summary -> Protocol.normalizeAddress(summary.address ?: summary.participants.singleOrNull())
-                    ?.let { (it to summary.transport) to summary } }
+                .mapNotNull { summary -> canonicalRecipientAddress(summary.address ?: summary.participants.singleOrNull())
+                    ?.let { (it to summary.transport.normalizedTransport()) to summary } }
                 .toMap()
             val merged = discovered.map { found ->
-                val foundAddress = Protocol.normalizeAddress(found.address ?: found.participants.singleOrNull())
+                val foundAddress = canonicalRecipientAddress(found.address ?: found.participants.singleOrNull())
                 val old = state.conversations.firstOrNull { it.id == found.id }
-                    ?: foundAddress?.let { byAddress[it to found.transport] }
+                    ?: foundAddress?.let { byAddress[it to found.transport.normalizedTransport()] }
                 if (old == null || state.directBridge) found.copy(
                     title = Protocol.preferredConversationTitle(found.title, old?.title, found.id, found.address),
                     avatarId = found.avatarId ?: old?.avatarId
@@ -1290,8 +1322,8 @@ object WatchRepository {
             val mergedIds = merged.map { it.id }.toSet()
             val mergedAddresses = merged
                 .filterNot { it.isGroup }
-                .mapNotNull { summary -> Protocol.normalizeAddress(summary.address ?: summary.participants.singleOrNull())
-                    ?.let { it to summary.transport } }
+                .mapNotNull { summary -> canonicalRecipientAddress(summary.address ?: summary.participants.singleOrNull())
+                    ?.let { it to summary.transport.normalizedTransport() } }
                 .toSet()
             state.copy(
                 discoveryRequestId = if (result.error == null && nextOffset != null) result.requestId else null,
@@ -1301,8 +1333,8 @@ object WatchRepository {
                     (state.conversations.filterNot { old -> old.id in hiddenThreadIds ||
                         old.id in mergedIds ||
                             (!old.isGroup &&
-                                Protocol.normalizeAddress(old.address ?: old.participants.singleOrNull())
-                                    ?.let { address -> (address to old.transport) in mergedAddresses } == true)
+                                canonicalRecipientAddress(old.address ?: old.participants.singleOrNull())
+                                    ?.let { address -> (address to old.transport.normalizedTransport()) in mergedAddresses } == true)
                     } + merged).sortedByDescending { it.lastTimestamp }.take(MAX_DIRECTORY_SUMMARIES)
                 }
             )
@@ -1544,8 +1576,7 @@ object WatchRepository {
         _state.update { it.copy(reactingMessages = it.reactingMessages - request.messageId, error = error) }
     }
 
-    @Synchronized
-    fun unsend(threadId: String, messageId: String): Boolean {
+    @Synchronized fun unsend(threadId: String, messageId: String): Boolean {
         if (!initialized) return false
         val context = appContext ?: return false
         val state = _state.value
@@ -1745,12 +1776,12 @@ object WatchRepository {
 
     private fun aliasesFor(threadId: String, address: String?, isGroup: Boolean, transport: String?): Set<String> {
         if (isGroup || threadId.startsWith(NEW_THREAD_PREFIX)) return emptySet()
-        val normalized = Protocol.normalizeAddress(address) ?: return emptySet()
+        val normalized = canonicalRecipientAddress(address) ?: return emptySet()
         val state = _state.value
         return (state.conversations + state.threads.values.map { it.toSummary() })
             // Native chats can share a recipient; only the phone can confirm that their IDs are aliases.
             .filter { it.id != threadId && !Protocol.isChatGuid(it.id) &&
-                it.recipientAddress() == normalized && it.transport == transport }
+                it.recipientAddress() == normalized && it.transport.normalizedTransport() == transport.normalizedTransport() }
             .map { it.id }.toSet()
     }
 

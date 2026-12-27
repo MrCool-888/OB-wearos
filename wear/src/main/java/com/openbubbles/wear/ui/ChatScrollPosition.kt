@@ -5,6 +5,7 @@ import com.openbubbles.wear.protocol.WireMessage
 /** Follow appended messages, never history refreshes or replacement send IDs. */
 internal class ChatScrollPosition {
     private var latest: WireMessage? = null
+    private var initialPositionPending = true
     var messageCount: Int = 0
         private set
 
@@ -14,7 +15,11 @@ internal class ChatScrollPosition {
         latest = next
         messageCount = messages.size
         if (scrolling) return false
-        return previous == null || atLatest && next.id != previous.id &&
+        if (initialPositionPending) {
+            initialPositionPending = false
+            return true
+        }
+        return previous != null && atLatest && next.id != previous.id &&
             next.timestamp > previous.timestamp && messages.any { it.id == previous.id }
     }
 }
